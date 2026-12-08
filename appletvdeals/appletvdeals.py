@@ -221,8 +221,9 @@ class AppleTVDeals(commands.Cog):
     async def search(self, ctx: commands.Context, kind: str, *, query: str) -> None:
         """Search the store.
 
-        `kind` is one of: movie, bundle (box sets), tv (seasons).
-        Example: `[p]appletv search bundle lord of the rings`
+        `kind` is one of: movie, tv (seasons and full-series sets),
+        bundle (movie box sets and multi-season TV sets, listed first).
+        Examples: `[p]appletv search bundle lord of the rings`, `[p]appletv search bundle rick and morty`
         """
         entity = ENTITIES.get(kind.lower())
         if entity is None:

@@ -1,6 +1,6 @@
 # AppleTVDeals — Red-DiscordBot cog
 
-Watches Apple TV (iTunes Store) **purchase** prices for movies, movie bundles / box sets, and TV seasons, and alerts you when one goes on sale or drops to your target price.
+Watches Apple TV (iTunes Store) **purchase** prices for movies, movie | `[p]appletv search <movie|bundle|tv> <query>` | Search the store; each result shows its ID and SD/HD prices. `bundle` covers movie box sets **and** complete-series TV sets (Apple files those as TV seasons, e.g. "Rick and Morty, Season 1 - Season 9") |s / box sets, and TV seasons, and alerts you when one goes on sale or drops to your target price.
 
 Prices come from Apple's public iTunes Lookup API (no key needed). Apple TV and iTunes share the same storefront and prices.
 
@@ -16,7 +16,7 @@ Prices come from Apple's public iTunes Lookup API (no key needed). Apple TV and 
 
 | Command | What it does |
 |---|---|
-| `[p]appletv search <movie\|bundle\|tv> <query>` | Search the store; each result shows its ID and SD/HD prices |
+| `[p]appletv search <movie|bundle|tv> <query>` | Search the store; each result shows its ID and SD/HD prices. `bundle` covers movie box sets **and** complete-series TV sets (Apple files those as TV seasons, e.g. "Rick and Morty, Season 1 - Season 9") |\|bundle\|tv> <query>` | Search the store; each result shows its ID and SD/HD prices |
 | `[p]appletv price <id or link>` | Current price of one item |
 | `[p]appletv watch <id or link> <price\|sale> [hd\|sd]` | Alert at or below `price`, or on any drop (`sale`). Quality defaults to HD (includes 4K) |
 | `[p]appletv list` | Your watches with current price, lowest price seen and target |
@@ -30,7 +30,7 @@ Prices come from Apple's public iTunes Lookup API (no key needed). Apple TV and 
 
 Example:
 ```
-[p]appletv search bundle lord of the rings
+[p]appletv search | `[p]appletv search <movie|bundle|tv> <query>` | Search the store; each result shows its ID and SD/HD prices. `bundle` covers movie box sets **and** complete-series TV sets (Apple files those as TV seasons, e.g. "Rick and Morty, Season 1 - Season 9") | lord of the rings
 [p]appletv watch 1537502630 9.99
 ```
 

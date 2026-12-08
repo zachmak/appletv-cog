@@ -17,16 +17,21 @@ import aiohttp
 BASE = "https://itunes.apple.com"
 LOOKUP_BATCH = 150  # Apple accepts many comma-separated ids; stay well under URL limits
 
-# What users type -> iTunes "entity" value
+# What users type -> search kind
 ENTITIES = {
     "movie": "movie",
-    "bundle": "movieBundle",
-    "boxset": "movieBundle",
-    "tv": "tvSeason",
-    "season": "tvSeason",
+    "movies": "movie",
+    "bundle": "bundle",
+    "boxset": "bundle",
+    "series": "bundle",
+    "tv": "tv",
+    "season": "tv",
 }
 
 _ID_RE = re.compile(r"(?:/id|[?&]id=)(\d+)")
+_MULTI_SEASON_RE = re.compile(
+    r"seasons?\s*\d+\s*(?:-|–|to|&)\s*(?:season\s*)?\d+|complete|collection|box\s*set", re.I
+)
 
 
 class AppleAPIError(Exception):
@@ -44,6 +49,10 @@ class Item:
     currency: str
     sd_price: Optional[float]
     hd_price: Optional[float]
+
+    @property
+    def is_multi_season(self) -> bool:
+        return self.kind == "TV Season" and bool(_MULTI_SEASON_RE.search(self.title))
 
     def price(self, quality: str) -> Optional[float]:
         if quality == "hd":
@@ -133,14 +142,50 @@ class AppleClient:
                 await asyncio.sleep(3)
         return data
 
-    async def search(self, query: str, entity: str, country: str, limit: int = 10) -> List[Item]:
+    async def _search_raw(self, query: str, entity: str, country: str, limit: int) -> List[dict]:
         data = await self._get(
             "search",
-            {"term": query, "media": "movie" if entity != "tvSeason" else "tvShow",
+            {"term": query, "media": "tvShow" if entity.startswith("tv") else "movie",
              "entity": entity, "country": country, "limit": limit},
         )
-        items = (Item.from_json(r, country) for r in data.get("results", []))
-        return [i for i in items if i]
+        return data.get("results", [])
+
+    async def search_tv(self, query: str, country: str) -> List[Item]:
+        """TV seasons and multi-season box sets.
+
+        Apple's tvSeason search omits many collections (e.g. "Show, Season 1 - Season 9"
+        complete-series sets), so we also search episodes and look up their parent
+        collections.
+        """
+        found: Dict[int, Item] = {}
+        for r in await self._search_raw(query, "tvSeason", country, 25):
+            item = Item.from_json(r, country)
+            if item:
+                found[item.id] = item
+        episode_parents = [
+            r["collectionId"]
+            for r in await self._search_raw(query, "tvEpisode", country, 200)
+            if r.get("collectionId") and r["collectionId"] not in found
+        ]
+        if episode_parents:
+            found.update(await self.lookup(episode_parents, country))
+        return list(found.values())
+
+    async def search(self, query: str, kind: str, country: str, limit: int = 15) -> List[Item]:
+        """kind: "movie", "tv" (seasons + series sets) or "bundle" (movie and TV box sets)."""
+        if kind == "movie":
+            rows = await self._search_raw(query, "movie", country, limit)
+            items = [i for i in (Item.from_json(r, country) for r in rows) if i]
+        elif kind == "tv":
+            items = sorted(await self.search_tv(query, country), key=lambda i: (not i.is_multi_season, i.title))
+        else:  # bundle
+            rows = await self._search_raw(query, "movieBundle", country, limit)
+            movies = [i for i in (Item.from_json(r, country) for r in rows) if i]
+            tv = await self.search_tv(query, country)
+            # Complete-series / multi-season sets first, then any other TV seasons.
+            tv.sort(key=lambda i: (not i.is_multi_season, i.title))
+            items = [i for i in tv if i.is_multi_season] + movies + [i for i in tv if not i.is_multi_season]
+        return items[:limit]
 
     async def lookup(self, ids: Iterable[int], country: str) -> Dict[int, Item]:
         ids = list(dict.fromkeys(ids))
