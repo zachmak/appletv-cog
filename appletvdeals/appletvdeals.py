@@ -26,24 +26,51 @@ def money(value: Optional[float], currency: str) -> str:
     return f"{value:,.2f} {currency}"
 
 
+def watch_key(country: str, item_id: int, guild_id: Optional[int]) -> str:
+    return f"{country}:{item_id}:{guild_id or 'dm'}"
+
+
 class AppleTVDeals(commands.Cog):
     """Watch Apple TV (iTunes) movies, box sets and TV seasons for price drops."""
 
-    __version__ = "1.0.0"
+    __version__ = "1.1.0"
 
     def __init__(self, bot: Red) -> None:
         self.bot = bot
         self.api = AppleClient()
         self.config = Config.get_conf(self, identifier=0xA77E7D5A1E, force_registration=True)
-        self.config.register_global(interval=360, last_run=0)
+        self.config.register_global(interval=360, last_run=0, schema_version=1)
         self.config.register_guild(channel=None)
-        # watches: {"<country>:<id>": {...}}
-        self.config.register_user(country="us", prefer_dm=False, watches={})
+        # watches: {"<country>:<id>:<guild_id or 'dm'>": {...}} — one watch per item per destination
+        self.config.register_user(country="us", watches={})
         self._task: Optional[asyncio.Task] = None
         self._check_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
+        await self._migrate()
         self._task = asyncio.create_task(self._loop())
+
+    async def _migrate(self) -> None:
+        if await self.config.schema_version() >= 2:
+            return
+        # v1 keyed watches by "<country>:<id>" and had a per-user prefer_dm override.
+        for user_id, data in (await self.config.all_users()).items():
+            prefer_dm = data.get("prefer_dm", False)
+            new = {}
+            for w in data.get("watches", {}).values():
+                if prefer_dm:
+                    w["guild_id"] = None
+                new[watch_key(w["country"], w["id"], w.get("guild_id"))] = w
+            group = self.config.user_from_id(user_id)
+            await group.watches.set(new)
+            await group.clear_raw("prefer_dm")
+        await self.config.schema_version.set(2)
+
+    def _where(self, guild_id: Optional[int]) -> str:
+        if guild_id is None:
+            return "DM"
+        guild = self.bot.get_guild(guild_id)
+        return guild.name if guild else f"server {guild_id}"
 
     async def cog_unload(self) -> None:
         if self._task:
@@ -158,14 +185,23 @@ class AppleTVDeals(commands.Cog):
         embed.add_field(name="Store", value=item.country.upper())
         if item.artwork:
             embed.set_thumbnail(url=item.artwork)
-        embed.set_footer(text=f"ID {item.id} • remove with appletv unwatch {item.id}")
-
+        # Server watches go to that server's alert channel; DM watches go to DMs.
+        # If a server watch can't be posted (no alert channel set, channel deleted,
+        # user left the server), fall back to DM so the alert isn't lost.
         channel = None
-        if not udata.get("prefer_dm") and w.get("guild_id"):
-            guild = self.bot.get_guild(w["guild_id"])
+        guild_id = w.get("guild_id")
+        if guild_id:
+            guild = self.bot.get_guild(guild_id)
             if guild and guild.get_member(user_id):
                 cid = await self.config.guild(guild).channel()
                 channel = guild.get_channel(cid) if cid else None
+        where = self._where(guild_id)
+        if guild_id and channel is None:
+            embed.set_footer(text=f"ID {item.id} • watch from {where} (no alert channel there, sent by DM) • "
+                                  f"remove with appletv unwatch {item.id} in that server")
+        else:
+            embed.set_footer(text=f"ID {item.id} • remove with appletv unwatch {item.id}"
+                                  + ("" if guild_id is None else " in this server"))
         try:
             if channel:
                 await channel.send(content=user.mention, embed=embed,
@@ -289,8 +325,9 @@ class AppleTVDeals(commands.Cog):
             return
         current = found.price(quality)
 
+        guild_id = ctx.guild.id if ctx.guild else None
+        key = watch_key(country, found.id, guild_id)
         async with conf.watches() as watches:
-            key = f"{country}:{found.id}"
             if key not in watches and len(watches) >= MAX_WATCHES_PER_USER:
                 await ctx.send(f"You can watch up to {MAX_WATCHES_PER_USER} items.")
                 return
@@ -301,7 +338,7 @@ class AppleTVDeals(commands.Cog):
                 "kind": found.kind,
                 "quality": quality,
                 "target": target_price,
-                "guild_id": ctx.guild.id if ctx.guild else None,
+                "guild_id": guild_id,
                 "last_price": current,
                 "high": current,
                 "low": current,
@@ -318,38 +355,70 @@ class AppleTVDeals(commands.Cog):
         elif current is not None and current <= target_price:
             msg += f"It's already at or below your target of {money(target_price, found.currency)}!"
             async with conf.watches() as watches:
-                watches[f"{country}:{found.id}"]["alerted_at"] = current
+                watches[key]["alerted_at"] = current
         else:
             msg += f"I'll alert you at {money(target_price, found.currency)} or less."
-        if not ctx.guild or not await self.config.guild(ctx.guild).channel():
-            msg += "\nAlerts will be sent by DM — make sure your DMs are open."
+        if ctx.guild is None:
+            msg += "\nAlerts for this watch will come by DM — make sure your DMs are open."
+        else:
+            cid = await self.config.guild(ctx.guild).channel()
+            channel = ctx.guild.get_channel(cid) if cid else None
+            if channel:
+                msg += f"\nAlerts for this watch will be posted in {channel.mention}."
+            else:
+                msg += ("\nThis server has no alert channel yet, so alerts for this watch will come by DM "
+                        f"until an admin runs `{ctx.clean_prefix}appletvset channel #channel`.")
         await ctx.send(msg)
 
     @appletv.command(aliases=["remove", "delete"])
-    async def unwatch(self, ctx: commands.Context, item: str) -> None:
-        """Stop watching an item (ID or link)."""
+    async def unwatch(self, ctx: commands.Context, item: str, scope: Optional[Literal["all"]] = None) -> None:
+        """Stop watching an item (ID or link).
+
+        Removes the watch for where you run it: this server, or your DMs.
+        Add `all` to remove it everywhere, e.g. `[p]appletv unwatch 6778886927 all`.
+        """
         item_id = parse_id(item)
+        guild_id = ctx.guild.id if ctx.guild else None
         async with self.config.user(ctx.author).watches() as watches:
-            keys = [k for k, w in watches.items() if w["id"] == item_id]
-            for k in keys:
+            matching = {k: w for k, w in watches.items() if w["id"] == item_id}
+            to_remove = [k for k, w in matching.items() if scope == "all" or w.get("guild_id") == guild_id]
+            for k in to_remove:
                 del watches[k]
-        await ctx.send("Removed." if keys else "You aren't watching that.")
+        if to_remove:
+            await ctx.send(f"Removed {len(to_remove)} watch(es).")
+        elif matching:
+            places = ", ".join(sorted({self._where(w.get("guild_id")) for w in matching.values()}))
+            await ctx.send(
+                f"You don't have that watch here — it's set up in: {places}. "
+                f"Run this there, or use `{ctx.clean_prefix}appletv unwatch {item_id} all`."
+            )
+        else:
+            await ctx.send("You aren't watching that.")
 
     @appletv.command(name="list")
     async def _list(self, ctx: commands.Context) -> None:
-        """List the items you're watching."""
-        watches = await self.config.user(ctx.author).watches()
+        """List the items you're watching.
+
+        In a server this shows only that server's watches; in DMs it shows all of them.
+        """
+        watches = list((await self.config.user(ctx.author).watches()).values())
+        if ctx.guild:
+            watches = [w for w in watches if w.get("guild_id") == ctx.guild.id]
         if not watches:
-            await ctx.send(f"You aren't watching anything. Try `{ctx.clean_prefix}appletv search`.")
+            await ctx.send(
+                ("You aren't watching anything in this server. " if ctx.guild else "You aren't watching anything. ")
+                + f"Try `{ctx.clean_prefix}appletv search`."
+            )
             return
         lines = []
-        for w in sorted(watches.values(), key=lambda w: w["title"].lower()):
+        for w in sorted(watches, key=lambda w: (w["title"].lower(), w.get("guild_id") or 0)):
             tgt = "sale" if w.get("target") is None else f"{w['target']:.2f}"
             now = "n/a" if w.get("last_price") is None else f"{w['last_price']:.2f}"
             low = "n/a" if w.get("low") is None else f"{w['low']:.2f}"
+            where = "" if ctx.guild else f" | alerts: {self._where(w.get('guild_id'))[:25]}"
             lines.append(
                 f"{w['title'][:40]}\n  id {w['id']} | {w['country'].upper()} {w['quality'].upper()} "
-                f"| now {now} | low {low} | target {tgt}"
+                f"| now {now} | low {low} | target {tgt}{where}"
             )
         for page in pagify("\n".join(lines), delims=["\n\n", "\n"], page_length=1900):
             await ctx.send(box(page))
@@ -375,12 +444,6 @@ class AppleTVDeals(commands.Cog):
         await self.config.user(ctx.author).country.set(code)
         await ctx.send(f"Store set to {code.upper()}.")
 
-    @appletv.command()
-    async def dm(self, ctx: commands.Context, enabled: bool) -> None:
-        """Always send your alerts by DM, even if the server has an alert channel."""
-        await self.config.user(ctx.author).prefer_dm.set(enabled)
-        await ctx.send("Alerts will always come by DM." if enabled else "Alerts will use the server's alert channel when one is set.")
-
     # ---------------------------------------------------------------- admin
 
     @commands.group()
@@ -391,9 +454,16 @@ class AppleTVDeals(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def channel(self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None) -> None:
-        """Set the channel for price alerts in this server. Leave empty to use DMs."""
+        """Set the channel for alerts on watches created in this server.
+
+        Leave empty to unset it; those watches' alerts then fall back to DMs.
+        Watches people create in DMs with the bot are unaffected.
+        """
         await self.config.guild(ctx.guild).channel.set(channel.id if channel else None)
-        await ctx.send(f"Alerts will be posted in {channel.mention}." if channel else "Alerts will be sent by DM.")
+        await ctx.send(
+            f"Alerts for watches created in this server will be posted in {channel.mention}."
+            if channel else "Alert channel unset; alerts for this server's watches will be sent by DM."
+        )
 
     @appletvset.command()
     @commands.is_owner()
