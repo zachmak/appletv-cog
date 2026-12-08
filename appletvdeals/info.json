@@ -1,0 +1,12 @@
+{
+    "author": ["Zach"],
+    "min_bot_version": "3.5.0",
+    "min_python_version": [3, 9, 0],
+    "name": "AppleTVDeals",
+    "short": "Get alerted when Apple TV movies, box sets or TV seasons hit your target price.",
+    "description": "Watches Apple TV (iTunes Store) purchase prices for movies, movie bundles/box sets and TV seasons using Apple's public iTunes Lookup API, and alerts users by DM or a server channel when an item goes on sale or drops to their target price.",
+    "tags": ["apple", "appletv", "itunes", "movies", "tv", "deals", "price"],
+    "type": "COG",
+    "install_msg": "Thanks for installing AppleTVDeals! Start with `[p]appletv search bundle <name>` then `[p]appletv watch <id> <price>`. Admins can set an alert channel with `[p]appletvset channel #channel`.",
+    "end_user_data_statement": "This cog stores the Discord user ID of users who create price watches, along with their watched Apple TV item IDs, target prices, store country and alert preferences. No message content is stored."
+}
